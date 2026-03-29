@@ -29,6 +29,8 @@ import sys
 from datetime import date
 from pathlib import Path
 
+import requests
+
 # Allow imports from the scripts directory itself
 sys.path.insert(0, str(Path(__file__).parent))
 
@@ -37,6 +39,27 @@ from post_to_linkedin import post_to_linkedin
 from send_email import send_email
 
 REPO_ROOT = Path(__file__).parent.parent
+
+
+def fetch_person_urn(access_token: str) -> str:
+    """Fetch the LinkedIn Person URN using the /v2/userinfo endpoint.
+
+    Returns the URN in ``urn:li:person:<sub>`` format.
+    Raises ``RuntimeError`` if the request fails.
+    """
+    resp = requests.get(
+        "https://api.linkedin.com/v2/userinfo",
+        headers={"Authorization": f"Bearer {access_token}"},
+        timeout=10,
+    )
+    if not resp.ok:
+        raise RuntimeError(
+            f"LinkedIn userinfo request failed: {resp.status_code} {resp.text}"
+        )
+    sub = resp.json().get("sub")
+    if not sub:
+        raise RuntimeError(f"No 'sub' field in LinkedIn userinfo response: {resp.json()}")
+    return f"urn:li:person:{sub}"
 
 
 def load_topics(topics_file: Path) -> list[str]:
@@ -97,6 +120,27 @@ def main() -> None:
     if not topics_file.exists():
         print(f"ERROR: {topics_file} not found.", file=sys.stderr)
         sys.exit(1)
+
+    # Resolve Person URN — fetch from LinkedIn if not already set
+    person_urn = os.environ.get("LINKEDIN_PERSON_URN", "").strip()
+    if not person_urn:
+        access_token = os.environ.get("LINKEDIN_ACCESS_TOKEN", "").strip()
+        if not access_token:
+            print(
+                "ERROR: LINKEDIN_ACCESS_TOKEN is not set. Cannot fetch Person URN.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        print("LINKEDIN_PERSON_URN not set — fetching from LinkedIn …")
+        try:
+            person_urn = fetch_person_urn(access_token)
+            print(f"✅ Person URN: {person_urn}")
+            print("   Add this to your environment to skip this step in future runs:")
+            print(f"   LINKEDIN_PERSON_URN={person_urn}\n")
+            os.environ["LINKEDIN_PERSON_URN"] = person_urn
+        except RuntimeError as exc:
+            print(f"ERROR: Could not fetch Person URN: {exc}", file=sys.stderr)
+            sys.exit(1)
 
     topics = load_topics(topics_file)
     subscribers = load_subscribers(subscribers_file) if subscribers_file.exists() else []
